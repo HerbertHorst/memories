@@ -85,13 +85,13 @@ final class FaceRecognitionBackend extends Backend
         // Join with faces
         $query->innerJoin('fri', 'facerecog_faces', 'frf', $query->expr()->eq('frf.image', 'fri.id'));
 
-        // Join with persons
-        $nameField = is_numeric($personName) ? 'frp.id' : 'frp.name';
-        $query->innerJoin('frf', 'facerecog_persons', 'frp', $query->expr()->andX(
-            $query->expr()->eq('frf.person', 'frp.id'),
-            $query->expr()->eq('frp.user', $query->createNamedParameter($personUid)),
-            $query->expr()->eq($nameField, $query->createNamedParameter($personName)),
+        // Join with clusters
+        $query->innerJoin('frf', $this->clusterTable(), 'frc', $query->expr()->andX(
+            $query->expr()->eq('frf.'.$this->clusterColumn(), 'frc.id'),
+            $query->expr()->eq('frc.user', $query->createNamedParameter($personUid)),
         ));
+        $nameField = is_numeric($personName) ? 'frc.id' : $this->joinNames($query);
+        $query->andWhere($query->expr()->eq($nameField, $query->createNamedParameter($personName)));
 
         if (!$aggregate) {
             // Multiple detections for the same image
@@ -160,7 +160,7 @@ final class FaceRecognitionBackend extends Backend
         // SELECT face detections
         $query->select(
             'frf.id as faceid',         // Face ID
-            'frp.id as cluster_id',     // Cluster ID
+            'frc.id as cluster_id',     // Cluster ID
             'fri.file as file_id',      // Get actual file
             'frf.x',                    // Image cropping
             'frf.y',
@@ -181,10 +181,10 @@ final class FaceRecognitionBackend extends Backend
         // WHERE these photos are memories indexed
         $query->innerJoin('fri', 'memories', 'm', $query->expr()->eq('m.fileid', 'fri.file'));
 
-        $query->innerJoin('frf', 'facerecog_persons', 'frp', $query->expr()->eq('frp.id', 'frf.person'));
+        $query->innerJoin('frf', $this->clusterTable(), 'frc', $query->expr()->eq('frc.id', 'frf.'.$this->clusterColumn()));
 
         // WHERE faces are from id persons (or a cluster).
-        $nameField = is_numeric($name) ? 'frp.id' : 'frp.name';
+        $nameField = is_numeric($name) ? 'frc.id' : $this->joinNames($query);
         $query->where($query->expr()->eq($nameField, $query->createNamedParameter($name)));
 
         // WHERE these photos are in the user's requested folder recursively
@@ -197,7 +197,7 @@ final class FaceRecognitionBackend extends Backend
                 type: self::clusterType(),
                 objectTable: 'frf',
                 objectTableObjectId: 'id',
-                objectTableClusterId: 'person',
+                objectTableClusterId: $this->clusterColumn(),
             );
         } elseif (null !== $limit) {
             $query->setMaxResults($limit);
@@ -270,18 +270,42 @@ final class FaceRecognitionBackend extends Backend
         return (int) $this->appConfig->getValueString('facerecognition', 'min_faces_in_cluster', (string) 5);
     }
 
+    /** Table of the clusters; before Face Recognition 0.9.93 it also has their names */
+    private function clusterTable(): string
+    {
+        return $this->systemConfig->facerecognitionHasClusters() ? 'facerecog_clusters' : 'facerecog_persons';
+    }
+
+    /** Column of the faces table with the cluster ID */
+    private function clusterColumn(): string
+    {
+        return $this->systemConfig->facerecognitionHasClusters() ? 'cluster' : 'person';
+    }
+
+    /** Join the names of the clusters (frc) if needed and return their column */
+    private function joinNames(IQueryBuilder $query): string
+    {
+        if (!$this->systemConfig->facerecognitionHasClusters()) {
+            return 'frc.name';
+        }
+
+        $query->innerJoin('frc', 'facerecog_persons', 'frp', $query->expr()->eq('frp.id', 'frc.person'));
+
+        return 'frp.name';
+    }
+
     private function getFaceRecognitionClusters(int $fileid = 0): array
     {
         $query = $this->tq->getBuilder();
 
         // SELECT all face clusters
         $count = $query->func()->count(SQL::distinct($query, 'm.fileid'));
-        $query->select('frp.id')->from('facerecog_persons', 'frp');
+        $query->select('frc.id')->from($this->clusterTable(), 'frc');
         $query->selectAlias($count, 'count');
-        $query->selectAlias('frp.user', 'user_id');
+        $query->selectAlias('frc.user', 'user_id');
 
         // WHERE there are faces with this cluster
-        $query->innerJoin('frp', 'facerecog_faces', 'frf', $query->expr()->eq('frp.id', 'frf.person'));
+        $query->innerJoin('frc', 'facerecog_faces', 'frf', $query->expr()->eq('frc.id', 'frf.'.$this->clusterColumn()));
 
         // WHERE faces are from images.
         $query->innerJoin('frf', 'facerecog_images', 'fri', $query->expr()->eq('fri.id', 'frf.image'));
@@ -296,8 +320,8 @@ final class FaceRecognitionBackend extends Backend
         $query = $this->tq->filterFilecache($query);
 
         // GROUP by ID of face cluster
-        $query->addGroupBy('frp.id', 'frp.user');
-        $query->andWhere($query->expr()->isNull('frp.name'));
+        $query->addGroupBy('frc.id', 'frc.user');
+        $query->andWhere($query->expr()->isNull($this->systemConfig->facerecognitionHasClusters() ? 'frc.person' : 'frc.name'));
 
         // The query changes if we want the people in a fileid, or the unnamed clusters
         if ($fileid > 0) {
@@ -307,30 +331,30 @@ final class FaceRecognitionBackend extends Backend
             // WHERE these clusters has a minimum number of faces
             $query->having($query->expr()->gte($count, SQL::literal($query, $this->minFaceInClusters(), \PDO::PARAM_INT)));
             // WHERE these clusters were not hidden due to inconsistencies
-            $query->andWhere($query->expr()->eq('frp.is_visible', $query->expr()->literal(1)));
+            $query->andWhere($query->expr()->eq('frc.is_visible', $query->expr()->literal(1)));
         }
 
         // ORDER by number of faces in cluster and id for response stability.
         $query->addOrderBy('count', 'DESC');
-        $query->addOrderBy('frp.id', 'DESC');
+        $query->addOrderBy('frc.id', 'DESC');
 
         // It is not worth displaying all unnamed clusters. We show 15 to name them progressively,
         $query->setMaxResults(15);
 
         // SELECT covers
-        $query = SQL::materialize($query, 'frp');
+        $query = SQL::materialize($query, 'frc');
         $this->covers->selectCover(
             query: $query,
             type: self::clusterType(),
-            clusterTable: 'frp',
+            clusterTable: 'frc',
             clusterTableId: 'id',
             objectTable: 'facerecog_faces',
             objectTableObjectId: 'id',
-            objectTableClusterId: 'person',
+            objectTableClusterId: $this->clusterColumn(),
         );
 
         // SELECT etag for the cover
-        $query = SQL::materialize($query, 'frp');
+        $query = SQL::materialize($query, 'frc');
         $this->tq->selectEtag($query, 'cover', 'cover_etag');
 
         // FETCH all faces
@@ -342,15 +366,16 @@ final class FaceRecognitionBackend extends Backend
         $query = $this->tq->getBuilder();
 
         // SELECT all face clusters
-        $query->select('frp.name')
+        $nameField = $this->joinNames($query);
+        $query->select($nameField)
             ->selectAlias($query->func()->count(SQL::distinct($query, 'm.fileid')), 'count')
-            ->selectAlias($query->func()->min('frp.id'), 'id')
-            ->selectAlias('frp.user', 'user_id')
-            ->from('facerecog_persons', 'frp')
+            ->selectAlias($query->func()->min('frc.id'), 'id')
+            ->selectAlias('frc.user', 'user_id')
+            ->from($this->clusterTable(), 'frc')
         ;
 
         // WHERE there are faces with this cluster
-        $query->innerJoin('frp', 'facerecog_faces', 'frf', $query->expr()->eq('frp.id', 'frf.person'));
+        $query->innerJoin('frc', 'facerecog_faces', 'frf', $query->expr()->eq('frc.id', 'frf.'.$this->clusterColumn()));
 
         // WHERE faces are from images.
         $query->innerJoin('frf', 'facerecog_images', 'fri', $query->expr()->eq('fri.id', 'frf.image'));
@@ -365,34 +390,34 @@ final class FaceRecognitionBackend extends Backend
         $query = $this->tq->filterFilecache($query);
 
         // GROUP by name of face clusters
-        $query->andWhere($query->expr()->isNotNull('frp.name'));
+        $query->andWhere($query->expr()->isNotNull($nameField));
 
         // WHERE these clusters contain fileid if specified
         if ($fileid > 0) {
             $query->andWhere($query->expr()->eq('fri.file', $query->createNamedParameter($fileid)));
         }
 
-        $query->addGroupBy('frp.name', 'frp.user');
+        $query->addGroupBy($nameField, 'frc.user');
 
         // ORDER by number of faces in cluster
         $query->addOrderBy('count', 'DESC');
-        $query->addOrderBy('frp.name', 'ASC');
+        $query->addOrderBy($nameField, 'ASC');
 
         // SELECT to get all covers
-        $query = SQL::materialize($query, 'frp');
+        $query = SQL::materialize($query, 'frc');
         $this->covers->selectCover(
             query: $query,
             type: self::clusterType(),
-            clusterTable: 'frp',
+            clusterTable: 'frc',
             clusterTableId: 'id',
             objectTable: 'facerecog_faces',
             objectTableObjectId: 'id',
-            objectTableClusterId: 'person',
+            objectTableClusterId: $this->clusterColumn(),
         );
 
         // SELECT etag for the cover
-        $query = SQL::materialize($query, 'frp');
-        $this->tq->selectEtag($query, 'frp.cover', 'cover_etag');
+        $query = SQL::materialize($query, 'frc');
+        $this->tq->selectEtag($query, 'frc.cover', 'cover_etag');
 
         // FETCH all faces
         return $this->tq->executeQueryWithCTEs($query)->fetchAllAssociative();

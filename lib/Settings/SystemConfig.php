@@ -416,6 +416,12 @@ final class SystemConfig
         return version_compare($v, '0.9.10-beta.2', '>=');
     }
 
+    /** Check if Face Recognition keeps clusters and persons in separate tables */
+    public function facerecognitionHasClusters(): bool
+    {
+        return version_compare($this->appManager->getAppVersion('facerecognition'), '0.9.93', '>=');
+    }
+
     /** Check if preview generator is installed */
     public function previewGeneratorIsEnabled(): bool
     {
