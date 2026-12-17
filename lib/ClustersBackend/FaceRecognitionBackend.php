@@ -106,12 +106,13 @@ final class FaceRecognitionBackend extends Backend
                 $query->expr()->eq('frc.user', $query->createNamedParameter($personUid)),
             ));
         } else {
-            // A named person is addressed by name, through the cluster
+            // A named person is addressed by name, through its visible clusters
             $query->innerJoin('frc', 'facerecog_persons', 'frp', $query->expr()->andX(
                 $query->expr()->eq('frp.id', 'frc.person'),
                 $query->expr()->eq('frp.user', $query->createNamedParameter($personUid)),
                 $query->expr()->eq('frp.name', $query->createNamedParameter($personName)),
             ));
+            $query->andWhere($query->expr()->eq('frc.is_visible', $query->createNamedParameter(true, IQueryBuilder::PARAM_BOOL)));
         }
 
         if (!$aggregate) {
@@ -217,6 +218,7 @@ final class FaceRecognitionBackend extends Backend
             $query->innerJoin('frc', 'facerecog_persons', 'frp', $query->expr()->eq('frp.id', 'frc.person'));
             $query->selectAlias('frp.id', 'cluster_id');
             $query->where($query->expr()->eq('frp.name', $query->createNamedParameter($name)));
+            $query->andWhere($query->expr()->eq('frc.is_visible', $query->createNamedParameter(true, IQueryBuilder::PARAM_BOOL)));
         }
 
         // WHERE these photos are in the user's requested folder recursively
@@ -395,8 +397,11 @@ final class FaceRecognitionBackend extends Backend
             ->from('facerecog_persons', 'frp')
         ;
 
-        // WHERE there are clusters for this person
-        $query->innerJoin('frp', 'facerecog_clusters', 'frc', $query->expr()->eq('frp.id', 'frc.person'));
+        // WHERE there are visible clusters for this person (hiding keeps the name)
+        $query->innerJoin('frp', 'facerecog_clusters', 'frc', $query->expr()->andX(
+            $query->expr()->eq('frp.id', 'frc.person'),
+            $query->expr()->eq('frc.is_visible', $query->createNamedParameter(true, IQueryBuilder::PARAM_BOOL)),
+        ));
 
         // WHERE there are faces in those clusters
         $query->innerJoin('frc', 'facerecog_faces', 'frf', $query->expr()->eq('frc.id', 'frf.cluster'));
@@ -439,8 +444,12 @@ final class FaceRecognitionBackend extends Backend
             // A face points at a cluster and the cluster at the person, so the
             // cover validation needs the extra hop joined in below.
             objectTableClusterId: 'cov_frc.person',
+            // Literal, since parameters of this subquery are never bound
             objectTableJoin: static function (IQueryBuilder $sq): void {
-                $sq->innerJoin('cov_objs', 'facerecog_clusters', 'cov_frc', $sq->expr()->eq('cov_frc.id', 'cov_objs.cluster'));
+                $sq->innerJoin('cov_objs', 'facerecog_clusters', 'cov_frc', $sq->expr()->andX(
+                    $sq->expr()->eq('cov_frc.id', 'cov_objs.cluster'),
+                    $sq->expr()->eq('cov_frc.is_visible', $sq->expr()->literal(true, IQueryBuilder::PARAM_BOOL)),
+                ));
             },
         );
 
