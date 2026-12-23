@@ -55,11 +55,7 @@ const processingTotal = ref(0);
 function open() {
   const user = route.params.user?.toString() || '';
   if (route.params.user?.toString() !== utils.uid) {
-    showError(
-      t('memories', 'Only user "{user}" can update this person', {
-        user,
-      }),
-    );
+    showError(dav.foreignPersonMessage(user, !routeIs.Recognize));
     return;
   }
   show.value = true;

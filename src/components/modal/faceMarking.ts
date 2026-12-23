@@ -1,6 +1,6 @@
 import { translate as t, translatePlural as n } from '@services/l10n';
 
-import type { IFaceLimits, IFaceRectForFile, IManualRegion } from '@services/dav/face';
+import type { IFaceLimits, IFaceRectForFile, IManualRegion, IOtherAccount, IOtherFace } from '@services/dav/face';
 
 /** A rectangle as fractions 0..1 of the photo. */
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -202,7 +202,38 @@ export function stageFaceOf(
     // An ignored face is only a faint box, without a label that would clutter
     // the photo when there are many of them. Marked by hand shows without
     // colours too.
-    label: ignored ? '' : (origin === 'manual' ? '✎ ' : '') + (face.personName || '?'),
+    // A name another account gave is a question, until the user says so.
+    label: ignored
+      ? ''
+      : (origin === 'manual' ? '✎ ' : '') + (face.personName || (face.suggestion ? face.suggestion.name + '?' : '?')),
+  };
+}
+
+/**
+ * The id the stage knows a face of another account by: negative, to tell it
+ * from the own ones, which are what the ids of the stage are otherwise.
+ */
+export function otherStageId(faceId: number): number {
+  return -faceId;
+}
+
+/** A face of another account as the stage draws it. */
+export function stageOtherFaceOf(
+  face: IOtherFace,
+  other: IOtherAccount,
+  width: number,
+  height: number,
+  selected: boolean,
+): StageFace {
+  return {
+    id: otherStageId(face.id),
+    rect: fractionsOf(face, width, height),
+    classes: ['existing', 'origin-other', 'clustering-participating', ...(selected ? ['selected'] : [])],
+    title: t('memories', '{name}, in the account of {user}', {
+      name: face.personName || t('memories', 'Unnamed person'),
+      user: other.userName,
+    }),
+    label: `${face.personName || '?'} · ${other.userName}`,
   };
 }
 

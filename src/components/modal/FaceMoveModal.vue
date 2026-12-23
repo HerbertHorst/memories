@@ -30,6 +30,7 @@ import Modal from './Modal.vue';
 import { useModal } from '@services/modal';
 import { t } from '@services/l10n';
 import * as dav from '@services/dav';
+import { routeIs } from '@services/router';
 import * as utils from '@services/utils/common';
 
 import type { IPhoto, IFace } from '@typings';
@@ -56,11 +57,7 @@ function open(photosIn: IPhoto[]) {
   // check ownership
   const user = route.params.user?.toString() || '';
   if (route.params.user?.toString() !== utils.uid) {
-    showError(
-      t('memories', 'Only user "{user}" can update this person', {
-        user,
-      }),
-    );
+    showError(dav.foreignPersonMessage(user, !routeIs.Recognize));
     return;
   }
 

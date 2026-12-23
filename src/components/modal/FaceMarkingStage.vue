@@ -492,6 +492,10 @@ function onGestureEnd() {
     &.origin-unknown {
       border-color: #95a5a6;
     }
+    // Of another account, on a photo that is shared.
+    &.origin-other {
+      border-color: #3498db;
+    }
 
     // …and the line whether it takes part in the automatic recognition, so
     // that the two can be told apart without seeing colours.
