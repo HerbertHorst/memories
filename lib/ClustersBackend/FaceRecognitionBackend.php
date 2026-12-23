@@ -26,6 +26,7 @@ namespace OCA\Memories\ClustersBackend;
 use OCA\Memories\Db\SQL;
 use OCA\Memories\Db\TimelineQuery;
 use OCA\Memories\Settings\SystemConfig;
+use OCA\Memories\Util;
 use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\Files\SimpleFS\ISimpleFile;
 use OCP\IAppConfig;
@@ -54,6 +55,7 @@ final class FaceRecognitionBackend extends Backend
         protected IAppConfig $appConfig,
         protected Covers $covers,
         protected SystemConfig $systemConfig,
+        protected Util $util,
     ) {}
 
     #[\Override]
@@ -307,6 +309,38 @@ final class FaceRecognitionBackend extends Backend
     }
 
     /**
+     * Leaves out the people of other accounts on the photos the user has
+     * faces of their own on.
+     *
+     * A photo that is shared shows the people of the account that shares it,
+     * which is all there is to show while the user has none of their own on
+     * it. Once Face Recognition analyzed it for the user as well (they asked
+     * for the photos shared with them), the same faces are theirs, to name
+     * and correct, and showing the ones of the other account next to them
+     * would show everybody twice.
+     *
+     * Expects the aliases frc (clusters) and fri (images).
+     */
+    private function leaveOutOthersOnOwnPhotos(IQueryBuilder $query): void
+    {
+        $uid = $this->util->getUID();
+
+        $own = $query->getConnection()->getQueryBuilder();
+        $own->select($own->expr()->literal(1))
+            ->from('facerecog_images', 'fri_own')
+            ->where($own->expr()->eq('fri_own.file', 'fri.file'))
+            ->andWhere($own->expr()->eq('fri_own.model', 'fri.model'))
+            ->andWhere($own->expr()->eq('fri_own.user', $query->createNamedParameter($uid)))
+            ->andWhere($own->expr()->eq('fri_own.is_processed', $query->createNamedParameter(true, IQueryBuilder::PARAM_BOOL)))
+        ;
+
+        $query->andWhere($query->expr()->orX(
+            $query->expr()->eq('frc.user', $query->createNamedParameter($uid)),
+            SQL::notExists($query, $own),
+        ));
+    }
+
+    /**
      * Unnamed clusters: rows of facerecog_clusters with no person yet.
      */
     private function getFaceRecognitionClusters(int $fileid = 0): array
@@ -339,6 +373,9 @@ final class FaceRecognitionBackend extends Backend
 
         // WHERE the cluster has not been assigned to a person yet
         $query->andWhere($query->expr()->isNull('frc.person'));
+
+        // WHERE the photo is not one the user has faces of their own on
+        $this->leaveOutOthersOnOwnPhotos($query);
 
         // WHERE these clusters were not hidden, by inconsistencies or by the
         // user ignoring them, also in the people of a single photo: an
@@ -417,6 +454,9 @@ final class FaceRecognitionBackend extends Backend
 
         // WHERE these photos are in the user's requested folder recursively
         $query = $this->tq->filterFilecache($query);
+
+        // WHERE the photo is not one the user has faces of their own on
+        $this->leaveOutOthersOnOwnPhotos($query);
 
         // GROUP by name of face clusters
         $query->andWhere($query->expr()->isNotNull('frp.name'));

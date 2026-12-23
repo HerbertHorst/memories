@@ -8,6 +8,21 @@
       <p v-for="(hint, i) in hints" :key="i" class="state hint-text">{{ hint }}</p>
 
       <template v-if="canEditName">
+        <NcButton
+          v-if="suggestion"
+          class="suggestion"
+          :disabled="saving"
+          :title="
+            t(
+              'memories',
+              '{user} named the face at this place of the photo. Click to give it that name in your account too.',
+              { user: suggestion.userName },
+            )
+          "
+          @click="takeSuggestion"
+        >
+          {{ t('memories', '"{name}", as {user} says', { name: suggestion.name, user: suggestion.userName }) }}
+        </NcButton>
         <NcTextField
           ref="editField"
           class="field"
@@ -178,6 +193,11 @@ const canEditName = computed(() => canReassign.value || canName.value);
 
 const target = computed(() => editName.value.trim());
 
+/** The name another account gave to this face, while it has none here. */
+const suggestion = computed(() =>
+  canEditName.value && !ignored.value && !face.value?.personName ? (face.value?.suggestion ?? null) : null,
+);
+
 const groupSize = computed(() => face.value?.clusterSize ?? null);
 
 /** Moving the whole group is offered when there is more in it than this face. */
@@ -250,6 +270,13 @@ watch(
 /** Puts the cursor in the name field, when there is one, without scrolling to it. */
 function focusName() {
   nextTick(() => focusWithoutScrolling(() => inputOf(editField.value)));
+}
+
+/** Gives the face the name another account proposes. */
+async function takeSuggestion(): Promise<void> {
+  if (!suggestion.value) return;
+  editName.value = suggestion.value.name;
+  await saveName();
 }
 
 async function saveName(): Promise<void> {

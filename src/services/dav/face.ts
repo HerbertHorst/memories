@@ -144,6 +144,23 @@ export async function recognizeCreateFace(user: string, name: string) {
   return await client.createDirectory(`/recognize/${user}/faces/${name}`);
 }
 
+/**
+ * What to say when the user tries to change a person of another account.
+ * With Face Recognition there is a way out, and the message says so.
+ */
+export function foreignPersonMessage(user: string, faceRecognition: boolean): string {
+  const only = t('memories', 'Only user "{user}" can update this person', { user });
+  if (!faceRecognition) return only;
+  return (
+    only +
+    '. ' +
+    t(
+      'memories',
+      'To manage the faces on photos shared with you yourself, switch that on in your personal settings of Face Recognition, under "Shared photos".',
+    )
+  );
+}
+
 /** Where a face on a photo came from, as the server derives it. */
 export type FaceOrigin = 'auto' | 'manual';
 
@@ -182,6 +199,38 @@ export type IFaceRectForFile = {
   clusterSize: number | null;
   /** Ignored by the user; null when the server does not say */
   ignored: boolean | null;
+  /** The name another account gave to the face at the same place; a proposal */
+  suggestion: IFaceSuggestion | null;
+};
+
+/** A name another account gave, proposed for a face or a group of the user. */
+export type IFaceSuggestion = {
+  name: string;
+  /** The account that gave the name, and what it goes by */
+  user: string;
+  userName: string;
+  /** How many faces of the group carry it there; only for a group */
+  faces?: number;
+};
+
+/** A face another account has on a photo, in original-image pixel coordinates. */
+export type IOtherFace = {
+  id: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  personName: string | null;
+};
+
+/** The faces of one other account on a photo, and whether the user may correct them. */
+export type IOtherAccount = {
+  user: string;
+  userName: string;
+  canEdit: boolean;
+  /** Why not: 'not_allowed' by that account, or the photo is 'read_only' */
+  reason: string | null;
+  faces: IOtherFace[];
 };
 
 /** A region of a photo queued to be searched for faces again. */
@@ -211,6 +260,14 @@ export type IFacesForFile = {
   limits: IFaceLimits | null;
   /** The server answered in the old form, without any of the state */
   legacy: boolean;
+  /**
+   * Whether the photo is one the user has faces of their own on: a photo
+   * shared with them is not, unless they asked for that in Face Recognition.
+   * Null when the server does not say.
+   */
+  analyzed: boolean | null;
+  /** The faces the other accounts have on the photo */
+  others: IOtherAccount[];
 };
 
 const numberOrNull = (value: unknown): number | null =>
@@ -246,6 +303,41 @@ function toFace(value: unknown): IFaceRectForFile {
     excludedReason: stringOrNull(raw.excludedReason),
     clusterSize: numberOrNull(raw.clusterSize),
     ignored: booleanOrNull(raw.ignored),
+    suggestion: toSuggestion(raw.suggestion),
+  };
+}
+
+function toSuggestion(value: unknown): IFaceSuggestion | null {
+  const raw = wire<IFaceSuggestion>(value);
+  if (!raw.name) return null;
+  const user = String(raw.user ?? '');
+  return {
+    name: String(raw.name),
+    user,
+    userName: String(raw.userName ?? user),
+    faces: numberOrNull(raw.faces) ?? undefined,
+  };
+}
+
+function toOtherAccount(value: unknown): IOtherAccount {
+  const raw = wire<IOtherAccount>(value);
+  const user = String(raw.user ?? '');
+  return {
+    user,
+    userName: String(raw.userName ?? user),
+    canEdit: Boolean(raw.canEdit),
+    reason: stringOrNull(raw.reason),
+    faces: (Array.isArray(raw.faces) ? raw.faces : []).map((face: unknown) => {
+      const f = wire<IOtherFace>(face);
+      return {
+        id: Number(f.id),
+        x: Number(f.x) || 0,
+        y: Number(f.y) || 0,
+        width: Number(f.width) || 0,
+        height: Number(f.height) || 0,
+        personName: stringOrNull(f.personName),
+      };
+    }),
   };
 }
 
@@ -271,10 +363,10 @@ function toRegion(value: unknown): IManualRegion {
  */
 export function normalizeFacesForFile(data: unknown): IFacesForFile {
   if (Array.isArray(data)) {
-    return { faces: data.map(toFace), regions: null, limits: null, legacy: true };
+    return { faces: data.map(toFace), regions: null, limits: null, legacy: true, analyzed: null, others: [] };
   }
 
-  const body = wire<{ faces: unknown; regions: unknown; limits: unknown }>(data);
+  const body = wire<{ faces: unknown; regions: unknown; limits: unknown; analyzed: unknown; others: unknown }>(data);
   if (!Array.isArray(body.faces)) {
     throw new Error('Unexpected answer from Face Recognition');
   }
@@ -288,6 +380,8 @@ export function normalizeFacesForFile(data: unknown): IFacesForFile {
     regions: Array.isArray(body.regions) ? body.regions.map(toRegion) : null,
     limits: minFaceSize !== null && minConfidence !== null ? { minFaceSize, minConfidence } : null,
     legacy: false,
+    analyzed: booleanOrNull(body.analyzed),
+    others: Array.isArray(body.others) ? body.others.map(toOtherAccount) : [],
   };
 }
 
@@ -298,7 +392,33 @@ export function normalizeFacesForFile(data: unknown): IFacesForFile {
  */
 export async function faceRecognitionGetFacesForFile(fileId: number): Promise<IFacesForFile> {
   const url = generateUrl(`/apps/facerecognition/api/2.0/file/${fileId}/faces`);
-  return normalizeFacesForFile((await axios.get<unknown>(url)).data);
+  return normalizeFacesForFile((await axios.get<unknown>(url, { params: { withOthers: 1 } })).data);
+}
+
+/**
+ * Say who a face of another account is, in that account, or with an empty
+ * name that it is not who it was. That account has to allow it, and the photo
+ * has to be one the user may change; only that face is changed.
+ */
+export async function faceRecognitionNameFaceOfOther(faceId: number, name: string) {
+  const url = generateUrl(`/apps/facerecognition/api/2.0/shared/face/${faceId}/name`);
+  return (await axios.put<{ faceId: number; personName: string | null }>(url, { name })).data;
+}
+
+/**
+ * The names other accounts gave to faces of a group of the user, on the
+ * photos they share. Empty when there are none, or when Face Recognition on
+ * the server does not know about them.
+ */
+export async function faceRecognitionClusterSuggestions(clusterId: number): Promise<IFaceSuggestion[]> {
+  const url = generateUrl(`/apps/facerecognition/api/2.0/cluster/${clusterId}/suggestions`);
+  try {
+    const { data } = await axios.get<unknown>(url);
+    const list = wire<{ suggestions: unknown }>(data).suggestions;
+    return (Array.isArray(list) ? list : []).map(toSuggestion).filter((s): s is IFaceSuggestion => s !== null);
+  } catch (e) {
+    return [];
+  }
 }
 
 /** A rectangle as fractions 0..1 of a photo, and the natural size of the photo. */

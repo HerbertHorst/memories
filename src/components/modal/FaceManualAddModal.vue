@@ -4,6 +4,9 @@
       {{ t('memories', 'Add person') }}
     </template>
 
+    <!-- Whose the photo and the faces shown are, said once, for all of them -->
+    <p v-if="othersShown" class="from-account">{{ fromAccount }}</p>
+
     <div class="manual-face-add">
       <!-- Step 1: pick a file -->
       <div v-if="!fileId" class="picker-step">
@@ -31,6 +34,15 @@
             t(
               'memories',
               'The original size of this photo is not known yet, so a marking would end up in the wrong place. Faces can be marked on it once the photo has been indexed.',
+            )
+          }}
+        </NcNoteCard>
+
+        <NcNoteCard v-if="analyzed === false" type="info">
+          {{
+            t(
+              'memories',
+              'This photo is shared with you, and its faces are managed by the account that shares it. To name and correct them yourself, switch on "Manage the faces on photos shared with me myself" in your personal settings of Face Recognition.',
             )
           }}
         </NcNoteCard>
@@ -81,6 +93,7 @@
             <span><i class="swatch line-excluded" />{{ t('memories', 'Not used') }}</span>
             <span><i class="swatch ignored" />{{ t('memories', 'Ignored') }}</span>
           </template>
+          <span v-if="othersShown"><i class="swatch origin-other" />{{ t('memories', 'Of another account') }}</span>
         </div>
 
         <FaceRegionList
@@ -90,8 +103,12 @@
           @done="onRegionRemoved"
         />
 
+        <NcCheckboxRadioSwitch v-if="analyzed !== false && others.length" v-model="showOthers">
+          {{ t('memories', 'Show the faces of other accounts') }}
+        </NcCheckboxRadioSwitch>
+
         <!-- A new marking -->
-        <div v-if="rect && !selectedFaces.length" class="fields">
+        <div v-if="rect && !selectedFaces.length && !selectedOther" class="fields">
           <NcTextField
             ref="nameField"
             class="field"
@@ -118,15 +135,25 @@
           @done="onSelectionDone"
           @cancel="clearSelection"
         />
+
+        <!-- A face of another account -->
+        <FaceOtherPanel
+          v-if="selectedOther"
+          ref="otherPanel"
+          :face="selectedOther.face"
+          :other="selectedOther.other"
+          @done="onSelectionDone"
+          @cancel="clearSelection"
+        />
       </div>
     </div>
 
     <template #buttons>
-      <NcButton v-if="fileId && !rect && !selectedFaces.length" @click="resetFile">
+      <NcButton v-if="fileId && !rect && !selectedFaces.length && !selectedOther" @click="resetFile">
         {{ t('memories', 'Choose different photo') }}
       </NcButton>
 
-      <template v-if="rect && !selectedFaces.length">
+      <template v-if="rect && !selectedFaces.length && !selectedOther">
         <NcButton v-if="canSearchRegion" :disabled="saving" @click="saveRegion">
           {{ t('memories', 'Search area for faces') }}
         </NcButton>
@@ -142,21 +169,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue';
+import { computed, defineAsyncComponent, nextTick, ref, useTemplateRef } from 'vue';
 import axios from '@nextcloud/axios';
 
 import NcButton from '@nextcloud/vue/components/NcButton';
 import NcNoteCard from '@nextcloud/vue/components/NcNoteCard';
 import NcTextField from '@nextcloud/vue/components/NcTextField';
+const NcCheckboxRadioSwitch = defineAsyncComponent(() => import('@nextcloud/vue/components/NcCheckboxRadioSwitch'));
 
 import Modal from './Modal.vue';
 import FaceMarkingStage from './FaceMarkingStage.vue';
 import FaceSelectionPanel from './FaceSelectionPanel.vue';
+import FaceOtherPanel from './FaceOtherPanel.vue';
 import FaceRegionList from './FaceRegionList.vue';
 
 import { API } from '@services/API';
 import { useModal } from '@services/modal';
-import { t } from '@services/l10n';
+import { t, n } from '@services/l10n';
 import * as utils from '@services/utils/common';
 import {
   faceRecognitionAddManualFace,
@@ -166,6 +195,8 @@ import {
   type IFaceLimits,
   type IFaceRectForFile,
   type IManualRegion,
+  type IOtherAccount,
+  type IOtherFace,
 } from '@services/dav/face';
 
 import {
@@ -173,8 +204,10 @@ import {
   focusWithoutScrolling,
   inputOf,
   markingScope as markingScopeOf,
+  otherStageId,
   regionScope as regionScopeText,
   stageFaceOf,
+  stageOtherFaceOf,
   stageRegionOf,
   type Rect,
 } from './faceMarking';
@@ -196,6 +229,7 @@ const emit = defineEmits<{
 const modal = useTemplateRef('modal');
 const nameField = useTemplateRef('nameField');
 const panel = useTemplateRef<InstanceType<typeof FaceSelectionPanel>>('panel');
+const otherPanel = useTemplateRef<InstanceType<typeof FaceOtherPanel>>('otherPanel');
 const { show } = useModal(modal);
 
 const fileId = ref(0);
@@ -206,6 +240,14 @@ const faces = ref<IFaceRectForFile[]>([]);
 const regions = ref<IManualRegion[] | null>(null);
 const limits = ref<IFaceLimits | null>(null);
 const legacy = ref(false);
+/** Whether the photo is one the user has faces of their own on; null when the server does not say */
+const analyzed = ref<boolean | null>(null);
+/** The faces the other accounts have on the photo, account by account */
+const others = ref<IOtherAccount[]>([]);
+/** Whether they are drawn on a photo the user has faces of their own on */
+const showOthers = ref(false);
+/** The face of another account that is selected */
+const selectedOtherId = ref<number | null>(null);
 const loadError = ref('');
 const rect = ref<Rect | null>(null);
 const rawInput = ref('');
@@ -230,7 +272,41 @@ let changed = false;
 /** The size of the original photo, which every marking is measured against. */
 const dimensionsKnown = computed(() => imageNatW.value > 0 && imageNatH.value > 0);
 
-const canDraw = computed(() => dimensionsKnown.value && !saving.value);
+/** Marking is for the photos the user has faces of their own on. */
+const canDraw = computed(() => dimensionsKnown.value && !saving.value && analyzed.value !== false);
+
+/** On a photo that is only shared, the faces of the others are all there is. */
+const othersShown = computed(() => others.value.length > 0 && (analyzed.value === false || showOthers.value));
+
+/** Whose the faces shown are, in a sentence. */
+const fromAccount = computed(() => {
+  const names = others.value.map((other) => other.userName).join(', ');
+  return analyzed.value === false
+    ? n(
+        'memories',
+        'This photo and its faces come from the account of {users}.',
+        'This photo and its faces come from the accounts of {users}.',
+        others.value.length,
+        { users: names },
+      )
+    : n(
+        'memories',
+        'Shown are the faces of the account of {users}, not your own.',
+        'Shown are the faces of the accounts of {users}, not your own.',
+        others.value.length,
+        { users: names },
+      );
+});
+
+/** The face of another account that is selected, with its account. */
+const selectedOther = computed((): { face: IOtherFace; other: IOtherAccount } | null => {
+  if (selectedOtherId.value === null || !othersShown.value) return null;
+  for (const other of others.value) {
+    const face = other.faces.find((candidate) => candidate.id === selectedOtherId.value);
+    if (face) return { face, other };
+  }
+  return null;
+});
 
 const name = computed(() => rawInput.value.trim());
 
@@ -249,6 +325,15 @@ const selectedFaces = computed(() =>
 
 const hint = computed(() => {
   if (!dimensionsKnown.value) return '';
+  if (analyzed.value === false) {
+    return others.value.length
+      ? t(
+          'memories',
+          'Click a face to see whose it is. Zoom with the mouse wheel or two fingers, and move with the middle mouse button or two fingers.',
+        )
+      : '';
+  }
+  if (selectedOther.value) return '';
   if (selectedFaces.value.length > 1) {
     return t('memories', 'Ctrl+click adds a face or takes it out again. Draw a new rectangle to mark another face.');
   }
@@ -269,9 +354,18 @@ const hint = computed(() => {
 
 const stageFaces = computed(() => {
   if (!dimensionsKnown.value) return [];
-  return faces.value.map((face) =>
+  const own = faces.value.map((face) =>
     stageFaceOf(face, imageNatW.value, imageNatH.value, limits.value, selectedFaceIds.value.includes(face.id)),
   );
+  if (!othersShown.value) return own;
+  // In place of the own ones while they are asked for: a face both accounts
+  // have is at the same place, and two boxes on it tell nothing.
+  const theirs = others.value.flatMap((other) =>
+    other.faces.map((face) =>
+      stageOtherFaceOf(face, other, imageNatW.value, imageNatH.value, face.id === selectedOtherId.value),
+    ),
+  );
+  return theirs;
 });
 
 const stageRegions = computed(() => {
@@ -349,6 +443,8 @@ async function loadFaces(): Promise<void> {
     regions.value = result.regions;
     limits.value = result.limits;
     legacy.value = result.legacy;
+    analyzed.value = result.analyzed;
+    others.value = result.others;
     selectedFaceIds.value = selectedFaceIds.value.filter((faceId) => faces.value.some((face) => face.id === faceId));
   } catch (e) {
     console.error(e);
@@ -391,6 +487,10 @@ function resetFile() {
   regions.value = null;
   limits.value = null;
   legacy.value = false;
+  analyzed.value = null;
+  others.value = [];
+  showOthers.value = false;
+  selectedOtherId.value = null;
   loadError.value = '';
   rect.value = null;
   rawInput.value = '';
@@ -491,6 +591,7 @@ function onRect(drawn: Rect | null) {
   rect.value = drawn;
   if (drawn) {
     selectedFaceIds.value = [];
+    selectedOtherId.value = null;
     saveError.value = '';
     focusName();
   }
@@ -503,9 +604,21 @@ function onRect(drawn: Rect | null) {
 function selectFace(faceId: number, additive = false) {
   // While saving, the rectangle has to stay, to try again if it fails.
   if (saving.value) return;
+  if (faceId < 0) {
+    // A face of another account: one at a time, and never together with
+    // own ones, since it is changed in another account, if at all.
+    const id = -faceId;
+    rect.value = null;
+    saveError.value = '';
+    selectedFaceIds.value = [];
+    selectedOtherId.value = selectedOtherId.value === id ? null : id;
+    nextTick(() => otherPanel.value?.focusName());
+    return;
+  }
   if (!faces.value.some((f) => f.id === faceId)) return;
   rect.value = null;
   saveError.value = '';
+  selectedOtherId.value = null;
   if (additive) {
     selectedFaceIds.value = selectedFaceIds.value.includes(faceId)
       ? selectedFaceIds.value.filter((id) => id !== faceId)
@@ -527,12 +640,14 @@ async function onRegionRemoved(message: string): Promise<void> {
 
 function clearSelection() {
   selectedFaceIds.value = [];
+  selectedOtherId.value = null;
 }
 
 /** The panel of the selected faces changed them: tell, and read the faces again. */
 async function onSelectionDone(message: string): Promise<void> {
   showNotice(message);
   selectedFaceIds.value = [];
+  selectedOtherId.value = null;
   changed = true;
   await loadFaces();
 }
@@ -610,6 +725,14 @@ defineExpose({ open, openForFile });
 </script>
 
 <style lang="scss" scoped>
+.from-account {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-left: 3px solid #3498db;
+  background: var(--color-background-hover);
+  font-weight: bold;
+}
+
 .manual-face-add {
   display: flex;
   flex-direction: column;
@@ -699,6 +822,9 @@ defineExpose({ open, openForFile });
     }
     &.origin-manual {
       border-color: #f1c40f;
+    }
+    &.origin-other {
+      border-color: #3498db;
     }
     &.line-pending {
       border-style: dashed;

@@ -21,6 +21,27 @@
         @keypress.enter="save()"
       />
 
+      <p v-if="suggestions.length" class="suggestions">
+        {{ t('memories', 'Named on shared photos:') }}
+        <NcButton
+          v-for="suggestion in suggestions"
+          :key="suggestion.user + '/' + suggestion.name"
+          class="suggestion"
+          :title="
+            n(
+              'memories',
+              '{user} gave that name to {count} face of this group.',
+              '{user} gave that name to {count} faces of this group.',
+              suggestion.faces ?? 1,
+              { user: suggestion.userName, count: suggestion.faces ?? 1 },
+            )
+          "
+          @click="rawInput = suggestion.name"
+        >
+          {{ t('memories', '"{name}", as {user} says', { name: suggestion.name, user: suggestion.userName }) }}
+        </NcButton>
+      </p>
+
       <p class="scope">{{ scope }}</p>
     </div>
 
@@ -59,6 +80,8 @@ const modal = useTemplateRef('modal');
 const { show, close } = useModal(modal);
 const rawInput = ref(String());
 const knownNames = ref<string[]>([]);
+/** The names other accounts gave to faces of this group, on photos they share */
+const suggestions = ref<dav.IFaceSuggestion[]>([]);
 /** Photos of the person, once known */
 const photoCount = ref<number | null>(null);
 
@@ -101,10 +124,12 @@ const scope = computed((): string => {
 
 function open() {
   if (user.value !== utils.uid) {
-    showError(t('memories', 'Only user "{user}" can update this person', { user: user.value }));
+    showError(dav.foreignPersonMessage(user.value, !routeIs.Recognize));
     return;
   }
 
+  suggestions.value = [];
+  loadSuggestions();
   rawInput.value = isNaN(Number(name.value)) ? (name.value ?? String()) : String();
   photoCount.value = null;
   show.value = true;
@@ -135,6 +160,18 @@ async function loadKnownNames(): Promise<void> {
     console.error(e);
     knownNames.value = [];
   }
+}
+
+/**
+ * For an unnamed group of Face Recognition, the names other accounts gave to
+ * its faces on the photos they share: proposals, a click puts one in the field.
+ */
+async function loadSuggestions(): Promise<void> {
+  const group = Number(name.value);
+  if (routeIs.Recognize || !Number.isInteger(group)) return;
+  const asked = name.value;
+  const found = await dav.faceRecognitionClusterSuggestions(group);
+  if (asked === name.value && show.value) suggestions.value = found;
 }
 
 async function save() {
@@ -169,6 +206,15 @@ defineExpose({ open });
 <style lang="scss" scoped>
 .fields {
   margin-top: 8px;
+
+  .suggestions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 0 0;
+    font-size: 0.9em;
+  }
 
   .scope {
     margin: 8px 0 0;
