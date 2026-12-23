@@ -4,6 +4,9 @@
       {{ t('memories', 'Add person') }}
     </template>
 
+    <!-- Whose the photo and the faces shown are, said once, for all of them -->
+    <p v-if="othersShown" class="from-account">{{ fromAccount }}</p>
+
     <div class="manual-face-add">
       <!-- Step 1: pick a file -->
       <div v-if="!fileId" class="picker-step">
@@ -182,7 +185,7 @@ import FaceRegionList from './FaceRegionList.vue';
 
 import { API } from '@services/API';
 import { useModal } from '@services/modal';
-import { t } from '@services/l10n';
+import { t, n } from '@services/l10n';
 import * as utils from '@services/utils/common';
 import {
   faceRecognitionAddManualFace,
@@ -275,6 +278,26 @@ const canDraw = computed(() => dimensionsKnown.value && !saving.value && analyze
 /** On a photo that is only shared, the faces of the others are all there is. */
 const othersShown = computed(() => others.value.length > 0 && (analyzed.value === false || showOthers.value));
 
+/** Whose the faces shown are, in a sentence. */
+const fromAccount = computed(() => {
+  const names = others.value.map((other) => other.userName).join(', ');
+  return analyzed.value === false
+    ? n(
+        'memories',
+        'This photo and its faces come from the account of {users}.',
+        'This photo and its faces come from the accounts of {users}.',
+        others.value.length,
+        { users: names },
+      )
+    : n(
+        'memories',
+        'Shown are the faces of the account of {users}, not your own.',
+        'Shown are the faces of the accounts of {users}, not your own.',
+        others.value.length,
+        { users: names },
+      );
+});
+
 /** The face of another account that is selected, with its account. */
 const selectedOther = computed((): { face: IOtherFace; other: IOtherAccount } | null => {
   if (selectedOtherId.value === null || !othersShown.value) return null;
@@ -335,14 +358,14 @@ const stageFaces = computed(() => {
     stageFaceOf(face, imageNatW.value, imageNatH.value, limits.value, selectedFaceIds.value.includes(face.id)),
   );
   if (!othersShown.value) return own;
-  // On top of the own ones while they are asked for: a face both accounts
-  // have is at the same place, and only the one on top can be clicked.
+  // In place of the own ones while they are asked for: a face both accounts
+  // have is at the same place, and two boxes on it tell nothing.
   const theirs = others.value.flatMap((other) =>
     other.faces.map((face) =>
       stageOtherFaceOf(face, other, imageNatW.value, imageNatH.value, face.id === selectedOtherId.value),
     ),
   );
-  return [...own, ...theirs];
+  return theirs;
 });
 
 const stageRegions = computed(() => {
@@ -702,6 +725,14 @@ defineExpose({ open, openForFile });
 </script>
 
 <style lang="scss" scoped>
+.from-account {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-left: 3px solid #3498db;
+  background: var(--color-background-hover);
+  font-weight: bold;
+}
+
 .manual-face-add {
   display: flex;
   flex-direction: column;

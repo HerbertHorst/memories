@@ -233,7 +233,8 @@ export function stageOtherFaceOf(
       name: face.personName || t('memories', 'Unnamed person'),
       user: other.userName,
     }),
-    label: `${face.personName || '?'} · ${other.userName}`,
+    // Whose it is stands above the photo, once for all of them.
+    label: face.personName || '?',
   };
 }
 
